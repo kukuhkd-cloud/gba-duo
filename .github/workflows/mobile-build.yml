@@ -20,6 +20,9 @@ jobs:
       - name: Apply mobile source patch
         run: git apply --check mobile-v1.0.patch && git apply mobile-v1.0.patch
       - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools'
+          log-accepted-android-sdk-licenses: false
       - name: Install SDK
         run: |
           yes | sdkmanager --licenses >/dev/null || true
