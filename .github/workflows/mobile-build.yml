@@ -1,0 +1,40 @@
+name: GBA Duo Mobile ARM64
+on:
+  push:
+    branches: [mobile-v1.0]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Apply mobile source patch
+        run: git apply --check mobile-v1.0.patch && git apply mobile-v1.0.patch
+      - name: Install SDK
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;27.2.12479018' 'cmake;3.22.1'
+      - name: Build and test
+        run: ./gradlew --no-daemon :app:assembleDebug :app:testDebugUnitTest --tests '*MobileSplitGeometryTest' --tests '*TouchLayoutTest' --tests '*CompanionPlacementTest'
+      - name: Verify APK
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose "$APK"
+          unzip -l "$APK" | grep 'lib/arm64-v8a/'
+          cp "$APK" GBA-Duo-Mobile-V1.0-ARM64.apk
+          sha256sum GBA-Duo-Mobile-V1.0-ARM64.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: GBA-Duo-Mobile-V1.0-ARM64
+          path: |
+            GBA-Duo-Mobile-V1.0-ARM64.apk
+            SHA256SUMS.txt
