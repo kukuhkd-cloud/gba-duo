@@ -1,0 +1,584 @@
+diff --git a/MOBILE-README.md b/MOBILE-README.md
+new file mode 100644
+--- /dev/null
++++ b/MOBILE-README.md
+@@ -0,0 +1,18 @@
++# GBA Duo Mobile V1.0 (development build)
++
++Unofficial GPL-3.0 adaptation of [GBADuo v1.0.8](https://github.com/khumam/gba-duo/tree/v1.0.8), commit 9636d9a2933c4c37be1640c831bf53b52b6639a4.
++mGBA is unchanged, pinned to 26b7884bc25a5933960f3cdcd98bac1ae14d42e2. The game engine, original save/state logic, pack format, Lua/JSON/CSS renderer, and shader engine are retained.
++
++- Single display: gameplay above companion in portrait, side by side in landscape.
++- Drag the divider; ratios are saved independently by orientation.
++- Dedicated multi-touch gamepad strip uses upstream input mapping and controls; hides when an Android gamepad or joystick is connected.
++- Quick menu > Toggle split / full game collapses or restores companion. Companion touch does not pause gameplay; explicit physical-controller companion focus still pauses.
++- Separate application ID com.khumam.gbaduo.mobile to avoid replacing upstream. Version 1.0.8.1 retains numeric pack-version comparison; product name Mobile V1.0.
++- Upstream self-updater disabled for this separately signed fork. Upstream pack updates are unchanged.
++- Original dual-screen placement is retained.
++
++## Build
++JDK 17, Android SDK 35, NDK 27.2.12479018, CMake 3.22.1.
++From a Git checkout, initialize submodules with `git submodule update --init --recursive`; the full source archive already contains the pinned mGBA source.
++`./gradlew :app:testDebugUnitTest :app:assembleDebug`.
++The debug APK is installable on Android 11+ ARM64, signed with the build machine's debug key. Back up your saves before switching builds or uninstalling. No ROMs, BIOS or downloaded companion packs included.
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -10,11 +10,11 @@
+     ndkVersion = "27.2.12479018"
+ 
+     defaultConfig {
+-        applicationId = "com.khumam.gbaduo"
++        applicationId = "com.khumam.gbaduo.mobile"
+         minSdk = 30
+         targetSdk = 35
+-        versionCode = 25
+-        versionName = "1.0.8"
++        versionCode = 26
++        versionName = "1.0.8.1"
+         // True once RetroAchievements has approved GBADuo for hardcore; see HardcoreMode.unlocksAsHardcore.
+         buildConfigField("boolean", "RA_HARDCORE_APPROVED", "false")
+ 
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -86,7 +86,7 @@
+             android:name=".player.PlayerActivity"
+             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden"
+             android:exported="false"
+-            android:screenOrientation="landscape" />
++            android:screenOrientation="fullSensor" />
+ 
+         <!-- The companion screen on the main display, when the game was opened on the second one. -->
+         <activity
+diff --git a/app/src/main/java/com/khumam/gbaduo/companion/android/CompanionOverlay.kt b/app/src/main/java/com/khumam/gbaduo/companion/android/CompanionOverlay.kt
+--- a/app/src/main/java/com/khumam/gbaduo/companion/android/CompanionOverlay.kt
++++ b/app/src/main/java/com/khumam/gbaduo/companion/android/CompanionOverlay.kt
+@@ -21,6 +21,7 @@
+     context: Context,
+     controller: CompanionController,
+     private val onDismiss: () -> Unit,
++    private val embedded: Boolean = false,
+ ) : FrameLayout(context) {
+ 
+     private val owner = ComposeHostOwner()
+@@ -32,10 +33,10 @@
+     }
+ 
+     init {
+-        setBackgroundColor(DIM)
++        setBackgroundColor(if (embedded) android.graphics.Color.BLACK else DIM)
+         descendantFocusability = FOCUS_AFTER_DESCENDANTS
+         isClickable = true
+-        setOnClickListener { onDismiss() }
++        if (!embedded) setOnClickListener { onDismiss() }
+         visibility = View.GONE
+         addView(screen)
+     }
+@@ -77,8 +78,8 @@
+         val height = MeasureSpec.getSize(heightMeasureSpec)
+         val scale = min(width.toFloat() / SCREEN_WIDTH, height.toFloat() / SCREEN_HEIGHT)
+         (screen.layoutParams as LayoutParams).apply {
+-            this.width = (SCREEN_WIDTH * scale).toInt()
+-            this.height = (SCREEN_HEIGHT * scale).toInt()
++            this.width = if (embedded) width else (SCREEN_WIDTH * scale).toInt()
++            this.height = if (embedded) height else (SCREEN_HEIGHT * scale).toInt()
+             gravity = android.view.Gravity.CENTER
+         }
+         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+diff --git a/app/src/main/java/com/khumam/gbaduo/controls/TouchControls.kt b/app/src/main/java/com/khumam/gbaduo/controls/TouchControls.kt
+--- a/app/src/main/java/com/khumam/gbaduo/controls/TouchControls.kt
++++ b/app/src/main/java/com/khumam/gbaduo/controls/TouchControls.kt
+@@ -12,7 +12,7 @@
+     private const val POSITIONS = "touch_positions"
+ 
+     fun enabled(context: Context): Boolean =
+-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
++        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, true)
+ 
+     fun setEnabled(context: Context, on: Boolean) {
+         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
+@@ -78,9 +78,10 @@
+ 
+     data class DragTarget(val button: TouchButton, val x: Float, val y: Float, val halfWidth: Float, val halfHeight: Float)
+ 
+-    val margin = 20f * density
++    val compact = height < 260f * density || width < 420f * density
++    val margin = if (compact) minOf(10f * density, height * .04f) else 20f * density
+     /** Face-button radius. */
+-    val r = (height * 0.075f).coerceIn(26f * density, 40f * density)
++    val r = if (compact) minOf(30f * density, height / 6.9f, width / 16f) else (height * 0.075f).coerceIn(26f * density, 40f * density)
+ 
+     /** D-pad: centre and half the cross's span. */
+     val dpadR = r * 2.3f
+@@ -91,7 +92,7 @@
+     private val faceY = height - margin - dpadR
+     val a = round(TouchButton.A, "A", width - margin - r, faceY - r * 0.75f, r)
+     val b = round(TouchButton.B, "B", width - margin - r * 3.4f, faceY + r * 0.75f, r)
+-    val menu = round(TouchButton.MENU, "≡", margin + r * 0.7f, margin + r * 1.5f + r * 0.6f + 12f * density, r * 0.6f)
++    val menu = round(TouchButton.MENU, "≡", if (compact) width / 2 else margin + r * 0.7f, if (compact) margin + r else margin + r * 1.5f + r * 0.6f + 12f * density, r * 0.6f)
+ 
+     private val shoulderW = r * 3.4f
+     private val shoulderH = r * 1.5f
+diff --git a/app/src/main/java/com/khumam/gbaduo/player/MobilePlayerLayout.kt b/app/src/main/java/com/khumam/gbaduo/player/MobilePlayerLayout.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/khumam/gbaduo/player/MobilePlayerLayout.kt
+@@ -0,0 +1,139 @@
++package com.khumam.gbaduo.player
++
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.util.AttributeSet
++import android.view.MotionEvent
++import android.view.View
++import android.widget.FrameLayout
++import com.khumam.gbaduo.R
++
++/** One surface per panel; resizing never recreates the core or the companion composition. */
++class MobilePlayerLayout(context: Context, attrs: AttributeSet? = null) : FrameLayout(context, attrs) {
++    private val prefs = context.getSharedPreferences("mobile_split", Context.MODE_PRIVATE)
++    private val density = resources.displayMetrics.density
++    private var portraitRatio = prefs.getFloat("portrait", .46f).coerceIn(.25f, .75f)
++    private var landscapeRatio = prefs.getFloat("landscape", .53f).coerceIn(.25f, .75f)
++    private var companion: View? = null
++    var controller: View? = null
++        set(value) { field = value; requestLayout() }
++    private var mobile = false
++    private var split = false
++    private val divider = Divider(context).apply { visibility = GONE }
++    private var geometry = SplitGeometry(0, 0, 0, 0, false)
++
++    init {
++        isMotionEventSplittingEnabled = true
++        addView(divider, LayoutParams(0, 0))
++    }
++
++    fun setPanel(panel: View?) {
++        companion = panel
++        mobile = panel != null
++        setExpanded(mobile && prefs.getBoolean("expanded", true), persist = false)
++    }
++
++    val isExpanded get() = split
++
++    fun setExpanded(value: Boolean, persist: Boolean = true) {
++        split = value && mobile
++        companion?.visibility = if (split) VISIBLE else GONE
++        divider.visibility = if (split) VISIBLE else GONE
++        divider.bringToFront()
++        if (persist) prefs.edit().putBoolean("expanded", split).apply()
++        requestLayout()
++    }
++
++    private fun measureExact(view: View?, w: Int, h: Int) {
++        if (view != null && view.visibility != GONE)
++            view.measure(MeasureSpec.makeMeasureSpec(w.coerceAtLeast(0), MeasureSpec.EXACTLY),
++                MeasureSpec.makeMeasureSpec(h.coerceAtLeast(0), MeasureSpec.EXACTLY))
++    }
++
++    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
++        val w = MeasureSpec.getSize(widthMeasureSpec)
++        val h = MeasureSpec.getSize(heightMeasureSpec)
++        setMeasuredDimension(w, h)
++        findViewById<View>(R.id.player_loading)?.let { loading ->
++            if (loading.visibility != GONE) measureChild(loading, widthMeasureSpec, heightMeasureSpec)
++        }
++        val portrait = h >= w
++        val padVisible = controller?.visibility == VISIBLE
++        geometry = SplitGeometry.calculate(w, h, density, mobile, split, padVisible,
++            if (portrait) portraitRatio else landscapeRatio)
++        val g = geometry
++        measureExact(findViewById(R.id.game_view), if (split && !g.portrait) g.first else w, if (split && g.portrait) g.first else g.content)
++        if (split) {
++            measureExact(divider, if (g.portrait) w else g.divider, if (g.portrait) g.divider else g.content)
++            val remaining = (if (g.portrait) g.content else w) - g.first - g.divider
++            measureExact(companion, if (g.portrait) w else remaining, if (g.portrait) remaining else g.content)
++        }
++        measureExact(controller, w, if (mobile) g.pad else h)
++    }
++
++    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
++        val w = right - left
++        val h = bottom - top
++        val g = geometry
++        findViewById<View>(R.id.player_loading)?.let { loading ->
++            val x = (w - loading.measuredWidth) / 2
++            val y = (h - loading.measuredHeight) / 2
++            loading.layout(x, y, x + loading.measuredWidth, y + loading.measuredHeight)
++        }
++        findViewById<View>(R.id.game_view)?.layout(0, 0, if (split && !g.portrait) g.first else w,
++            if (split && g.portrait) g.first else g.content)
++        if (split) {
++            if (g.portrait) {
++                divider.layout(0, g.first, w, g.first + g.divider)
++                companion?.layout(0, g.first + g.divider, w, g.content)
++            } else {
++                divider.layout(g.first, 0, g.first + g.divider, g.content)
++                companion?.layout(g.first + g.divider, 0, w, g.content)
++            }
++        }
++        if (controller?.visibility == VISIBLE) controller?.layout(0, if (mobile) g.content else 0, w, h)
++    }
++
++    private inner class Divider(context: Context) : View(context) {
++        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
++        private var start = 0f
++        private var initial = .5f
++        init {
++            contentDescription = "Drag to resize gameplay and companion"
++            isClickable = true
++        }
++        override fun onDraw(canvas: Canvas) {
++            canvas.drawColor(Color.rgb(32, 35, 45))
++            paint.color = Color.rgb(135, 144, 165)
++            if (geometry.portrait) canvas.drawRoundRect(width / 2f - 20 * density, height / 2f - 2 * density,
++                width / 2f + 20 * density, height / 2f + 2 * density, 3 * density, 3 * density, paint)
++            else canvas.drawRoundRect(width / 2f - 2 * density, height / 2f - 20 * density,
++                width / 2f + 2 * density, height / 2f + 20 * density, 3 * density, 3 * density, paint)
++        }
++        override fun onTouchEvent(event: MotionEvent): Boolean {
++            val p = geometry.portrait
++            val pos = if (p) event.rawY else event.rawX
++            when (event.actionMasked) {
++                MotionEvent.ACTION_DOWN -> {
++                    start = pos
++                    initial = if (p) portraitRatio else landscapeRatio
++                }
++                MotionEvent.ACTION_MOVE -> {
++                    val available = ((if (p) geometry.content else this@MobilePlayerLayout.width) - geometry.divider).coerceAtLeast(1)
++                    val ratio = (initial + (pos - start) / available).coerceIn(.25f, .75f)
++                    if (p) portraitRatio = ratio else landscapeRatio = ratio
++                    this@MobilePlayerLayout.requestLayout()
++                }
++                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
++                    prefs.edit().putFloat("portrait", portraitRatio).putFloat("landscape", landscapeRatio).apply()
++                    if (event.actionMasked == MotionEvent.ACTION_UP) performClick()
++                }
++            }
++            return true
++        }
++        override fun performClick(): Boolean = super.performClick()
++    }
++}
++
+diff --git a/app/src/main/java/com/khumam/gbaduo/player/PlayerActivity.kt b/app/src/main/java/com/khumam/gbaduo/player/PlayerActivity.kt
+--- a/app/src/main/java/com/khumam/gbaduo/player/PlayerActivity.kt
++++ b/app/src/main/java/com/khumam/gbaduo/player/PlayerActivity.kt
+@@ -5,6 +5,8 @@
+ import android.app.AlertDialog
+ import android.content.Intent
+ import android.hardware.display.DisplayManager
++import android.hardware.input.InputManager
++import android.view.InputDevice
+ import android.net.Uri
+ import android.os.Bundle
+ import android.os.SystemClock
+@@ -93,6 +95,26 @@
+     private var saveMirror: SaveMirror? = null
+     private var perfOverlay: PerfOverlayView? = null
+     private var touchController: TouchControllerView? = null
++    private var companionTyping = false
++    private val mobileLayout get() = findViewById<GameView>(R.id.game_view).parent as MobilePlayerLayout
++    private fun gamepadConnected(): Boolean = InputDevice.getDeviceIds().any { id ->
++        InputDevice.getDevice(id)?.let { device ->
++            !device.isVirtual && ((device.sources and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
++                (device.sources and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK)
++        } == true
++    }
++    private fun updateTouchVisibility() {
++        touchController?.visibility = if (!controllingCompanion && !gamepadConnected()) View.VISIBLE else View.GONE
++        mobileLayout.requestLayout()
++    }
++    private val inputDevices = object : InputManager.InputDeviceListener {
++        override fun onInputDeviceAdded(deviceId: Int) = updateTouchVisibility()
++        override fun onInputDeviceChanged(deviceId: Int) = updateTouchVisibility()
++        override fun onInputDeviceRemoved(deviceId: Int) {
++            if (::input.isInitialized) input.releaseAll()
++            updateTouchVisibility()
++        }
++    }
+ 
+     /**
+      * Whether this is Android's top resumed activity: the one on the top focused display,
+@@ -238,6 +260,7 @@
+         perfOverlay = PerfOverlayView(findViewById(android.R.id.content) as android.widget.FrameLayout, PerfOverlaySettings.default(this)) { emu.framesRun }
+             .also { it.attach() }
+         if (TouchControlsSettings.enabled(this)) addTouchController(gameView)
++        updateTouchVisibility()
+ 
+         // The quick menu and companion screen talk to the core, so wait until the emu thread has loaded it.
+         waitForLoadThenSetUp(gameView, header, crc32, storage, libraryKey)
+@@ -250,6 +273,7 @@
+             onKeys = { input.touchKeys = it }, onMenu = ::openQuickMenu)
+         root.addView(view, root.indexOfChild(gameView) + 1, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+         touchController = view
++        mobileLayout.controller = view
+     }
+ 
+     /** Wide view off, wide or extra wide for this game (from the companion screen's button), kept in the game's settings. */
+@@ -384,6 +408,10 @@
+             } else controller.onTextEntryEnded = ::returnFocusToGame
+             companionScreen = controller
+             quickMenu?.onShowCompanion = ::showCompanion
++            if (companionOverlay != null) quickMenu?.onToggleSplit = {
++                mobileLayout.setExpanded(!mobileLayout.isExpanded)
++                emu.paused = false
++            }
+             if (!initialized) {
+                 initialized = true
+                 bindPack(controller, header, storage)
+@@ -406,6 +434,8 @@
+         companionScreen?.onTextFocus = {}
+         leaveCompanion()
+         companionScreen = null
++        companionTyping = false
++        mobileLayout.setPanel(null)
+         companionOverlay?.let {
+             it.destroy()
+             (it.parent as? ViewGroup)?.removeView(it)
+@@ -416,6 +446,7 @@
+         companionActivity?.let(CompanionActivity::close)
+         companionActivity = null
+         quickMenu?.onShowCompanion = null
++        quickMenu?.onToggleSplit = null
+     }
+ 
+     private fun bindPack(controller: CompanionController, header: RomHeader, storage: GameStorage) {
+@@ -622,9 +653,12 @@
+     private fun showOverlayTarget(controller: CompanionController) {
+         val gameView = findViewById<GameView>(R.id.game_view)
+         val root = gameView.parent as ViewGroup
+-        val overlay = CompanionOverlay(this, controller, onDismiss = ::hideCompanion)
++        val overlay = CompanionOverlay(this, controller, onDismiss = ::hideCompanion, embedded = true)
+         root.addView(overlay, root.indexOfChild(gameView) + 1, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+         companionOverlay = overlay
++        mobileLayout.setPanel(overlay)
++        controller.onTextFocus = { companionTyping = it }
++        controller.onTextEntryEnded = { findViewById<GameView>(R.id.game_view).requestFocus() }
+     }
+ 
+     private var controllingCompanion = false
+@@ -636,6 +670,11 @@
+     private fun showCompanion() {
+         if (controllingCompanion) return
+         if (companionScreen == null) {
++            emu.paused = false
++            return
++        }
++        if (companionOverlay != null && !gamepadConnected()) {
++            mobileLayout.setExpanded(true)
+             emu.paused = false
+             return
+         }
+@@ -645,7 +684,7 @@
+         touchController?.releaseAll()
+         touchController?.visibility = View.GONE
+         emu.paused = true
+-        companionOverlay?.show()
++        if (companionOverlay != null) mobileLayout.setExpanded(true, persist = false)
+         val displaced = focusKeys.displaced
+         companionScreen?.pad?.enter(displaced)
+         playerNotes?.show(if (displaced == null) getString(R.string.focus_companion)
+@@ -664,8 +703,8 @@
+         controllingCompanion = false
+         focusKeys.reset()
+         companionScreen?.pad?.leave()
+-        companionOverlay?.hide()
+-        touchController?.visibility = View.VISIBLE
++        if (companionOverlay != null) mobileLayout.setExpanded(true, persist = false)
++        updateTouchVisibility()
+         input.releaseAll()
+         emu.paused = false
+     }
+@@ -680,6 +719,12 @@
+     // Handle pad keys before Compose can route them to an unrelated focused field.
+     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+         if (controllingCompanion && focusKeys.intercept(event.keyCode) && handleKeyEvent(event)) return true
++        // Hardware controller events must not be consumed by a tapped companion widget.
++        val source = event.source
++        val pad = (source and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
++            (source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK ||
++            (source and InputDevice.SOURCE_DPAD) == InputDevice.SOURCE_DPAD
++        if (!companionTyping && pad && handleKeyEvent(event)) return true
+         return super.dispatchKeyEvent(event)
+     }
+ 
+@@ -724,6 +769,7 @@
+     /** Home or the menu button: the game goes to the background, so the companion goes with it instead of staying on the other screen. */
+     override fun onStop() {
+         started = false
++        getSystemService(InputManager::class.java).unregisterInputDeviceListener(inputDevices)
+         getSystemService(DisplayManager::class.java).unregisterDisplayListener(displays)
+         companionPresentation?.let { it.hide(); companionAway = true }
+         companionActivity?.activity?.let { it.moveTaskToBack(true); companionAway = true }
+@@ -734,6 +780,8 @@
+     override fun onStart() {
+         super.onStart()
+         started = true
++        getSystemService(InputManager::class.java).registerInputDeviceListener(inputDevices, null)
++        updateTouchVisibility()
+         getSystemService(DisplayManager::class.java).registerDisplayListener(displays, null)
+         if (companionAway) {
+             companionAway = false
+@@ -755,6 +803,8 @@
+ 
+     override fun onPause() {
+         resumed = false
++        touchController?.releaseAll()
++        if (::input.isInitialized) input.releaseAll()
+         if (resumedAtMs != 0L) {
+             GameMarksStore.addPlaytime(this, SystemClock.elapsedRealtime() - resumedAtMs)
+             resumedAtMs = 0L
+diff --git a/app/src/main/java/com/khumam/gbaduo/player/QuickMenu.kt b/app/src/main/java/com/khumam/gbaduo/player/QuickMenu.kt
+--- a/app/src/main/java/com/khumam/gbaduo/player/QuickMenu.kt
++++ b/app/src/main/java/com/khumam/gbaduo/player/QuickMenu.kt
+@@ -44,6 +44,7 @@
+     var syncFailed: () -> Boolean = { false }
+ 
+     var onShowCompanion: (() -> Unit)? = null
++    var onToggleSplit: (() -> Unit)? = null
+ 
+     /** True while the menu (or its slot picker) is open; it has input focus then. */
+     val isShowing: Boolean get() = dialog?.isShowing == true
+@@ -54,6 +55,7 @@
+         val entries = buildList<Pair<String, () -> Unit>> {
+             add(context.getString(R.string.resume) to { emu.paused = false })
+             onShowCompanion?.let { show -> add(context.getString(R.string.companion_show) to show) }   // it keeps the game paused
++            onToggleSplit?.let { toggle -> add(context.getString(R.string.mobile_toggle_split) to toggle) }
+             if (!hardcore) {
+                 add(context.getString(R.string.save_state) to { showSlotPicker(save = true) })
+                 add(context.getString(R.string.load_state) to { showSlotPicker(save = false) })
+diff --git a/app/src/main/java/com/khumam/gbaduo/player/SplitGeometry.kt b/app/src/main/java/com/khumam/gbaduo/player/SplitGeometry.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/main/java/com/khumam/gbaduo/player/SplitGeometry.kt
+@@ -0,0 +1,19 @@
++package com.khumam.gbaduo.player
++
++import kotlin.math.roundToInt
++
++/** Pure geometry, shared with unit tests. */
++internal data class SplitGeometry(val content: Int, val pad: Int, val first: Int, val divider: Int, val portrait: Boolean) {
++    companion object {
++        fun calculate(w: Int, h: Int, density: Float, mobile: Boolean, split: Boolean, padVisible: Boolean, ratio: Float): SplitGeometry {
++            val portrait = h >= w
++            val pad = if (mobile && padVisible) minOf((if (portrait) 210 else 150).times(density).roundToInt(),
++                (h * if (portrait) .30f else .37f).roundToInt()).coerceIn(0, h) else 0
++            val content = h - pad
++            val span = if (portrait) content else w
++            val divider = if (split) minOf((14 * density).roundToInt(), span / 4) else 0
++            val first = ((span - divider) * ratio.coerceIn(.25f, .75f)).roundToInt()
++            return SplitGeometry(content, pad, first, divider, portrait)
++        }
++    }
++}
+diff --git a/app/src/main/java/com/khumam/gbaduo/settings/AboutActivity.kt b/app/src/main/java/com/khumam/gbaduo/settings/AboutActivity.kt
+--- a/app/src/main/java/com/khumam/gbaduo/settings/AboutActivity.kt
++++ b/app/src/main/java/com/khumam/gbaduo/settings/AboutActivity.kt
+@@ -44,7 +44,7 @@
+         updater = AppUpdater(UrlHttp(), File(cacheDir, "updates"))
+         updateArea = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+         content.addView(updateArea, spaced(24))
+-        showCheckButton()
++        updateArea.addView(statusLine("Mobile V1.0 • based on upstream v1.0.8"))
+ 
+         val source = button(getString(R.string.about_source), Pixel.YELLOW) {
+             runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(getString(R.string.github_url)))) }
+diff --git a/app/src/main/res/layout/activity_player.xml b/app/src/main/res/layout/activity_player.xml
+--- a/app/src/main/res/layout/activity_player.xml
++++ b/app/src/main/res/layout/activity_player.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
++<com.khumam.gbaduo.player.MobilePlayerLayout xmlns:android="http://schemas.android.com/apk/res/android"
+     android:layout_width="match_parent"
+     android:layout_height="match_parent"
+     android:background="#FF000000">
+@@ -13,4 +13,4 @@
+         android:layout_width="wrap_content"
+         android:layout_height="wrap_content"
+         android:layout_gravity="center" />
+-</FrameLayout>
++</com.khumam.gbaduo.player.MobilePlayerLayout>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">GBADuo</string>
++    <string name="app_name">GBA Duo Mobile</string>
+     <plurals name="no_roms">
+         <item quantity="one">No .gba, .gb or .gbc games (or .zip/.7z of them) found in your folder</item>
+         <item quantity="other">No .gba, .gb or .gbc games (or .zip/.7z of them) found in your %d folders</item>
+@@ -134,7 +134,7 @@
+     <string name="folder_added">Folder added</string>
+     <string name="launch_needs_folder">Can\'t open %s: add the folder it\'s in under Settings › ROM folders</string>
+     <string name="no_folders_yet">No folders yet</string>
+-    <string name="github_url">https://github.com/khumam/gba-duo</string>
++    <string name="github_url">https://github.com/kukuhkd-cloud/gba-duo</string>
+     <string name="play">Play</string>
+     <string name="add_rom_folder">Add ROM folder</string>
+     <string name="tag_pack">Pack</string>
+@@ -500,4 +500,5 @@
+     <string name="focus_companion_remap">Companion focus · Select = %1$s</string>
+     <string name="focus_game">Game focus</string>
+     <string name="save_sync_busy">Save sync is still running. Try opening this game again later.</string>
++    <string name="mobile_toggle_split">Toggle split / full game</string>
+ </resources>
+diff --git a/app/src/main/res/values-es/strings.xml b/app/src/main/res/values-es/strings.xml
+--- a/app/src/main/res/values-es/strings.xml
++++ b/app/src/main/res/values-es/strings.xml
+@@ -1,5 +1,5 @@
+ <resources>
+-    <string name="app_name">GBADuo</string>
++    <string name="app_name">GBA Duo Mobile</string>
+     <plurals name="no_roms">
+         <item quantity="one">No se han encontrado juegos .gba, .gb o .gbc (ni .zip/.7z de ellos) en tu carpeta</item>
+         <item quantity="many">No se han encontrado juegos .gba, .gb o .gbc (ni .zip/.7z de ellos) en tus %d carpetas</item>
+@@ -133,7 +133,7 @@
+     <string name="folder_added">Carpeta añadida</string>
+     <string name="launch_needs_folder">No se puede abrir %s: añade la carpeta donde está en Ajustes › Carpetas de ROMs</string>
+     <string name="no_folders_yet">Aún no hay carpetas</string>
+-    <string name="github_url">https://github.com/khumam/gba-duo</string>
++    <string name="github_url">https://github.com/kukuhkd-cloud/gba-duo</string>
+     <string name="play">Jugar</string>
+     <string name="add_rom_folder">Añadir carpeta de ROMs</string>
+     <string name="tag_pack">Pack</string>
+diff --git a/app/src/test/java/com/khumam/gbaduo/player/MobileSplitGeometryTest.kt b/app/src/test/java/com/khumam/gbaduo/player/MobileSplitGeometryTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/java/com/khumam/gbaduo/player/MobileSplitGeometryTest.kt
+@@ -0,0 +1,30 @@
++package com.khumam.gbaduo.player
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class MobileSplitGeometryTest {
++    @Test fun portraitWithPad() {
++        val g = SplitGeometry.calculate(1080, 2400, 3f, true, true, true, .46f)
++        assertTrue(g.portrait)
++        assertEquals(2400, g.content + g.pad)
++        assertTrue(g.first > 0 && g.content - g.first - g.divider > 0)
++    }
++    @Test fun landscapeWithPad() {
++        val g = SplitGeometry.calculate(2400, 1080, 3f, true, true, true, .53f)
++        assertFalse(g.portrait)
++        assertEquals(1080, g.content + g.pad)
++        assertTrue(g.first > 0 && 2400 - g.first - g.divider > 0)
++    }
++    @Test fun hardwarePadReclaimsScreen() {
++        val g = SplitGeometry.calculate(1080, 2400, 3f, true, true, false, .46f)
++        assertEquals(0, g.pad)
++        assertEquals(2400, g.content)
++    }
++    @Test fun noSplitNoDividerAndNoMobilePanel() {
++        val g = SplitGeometry.calculate(1080, 2400, 3f, false, false, true, .46f)
++        assertEquals(0, g.pad)
++        assertEquals(0, g.divider)
++        assertEquals(2400, g.content)
++    }
++}
